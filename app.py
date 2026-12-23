@@ -135,13 +135,7 @@ if state:
         st.subheader("Email details")
         st.write(f"**To:** {state['recipient']}")
         st.write(f"**Subject:** {state['subject']}")
-        st.text_area(
-            "Message",
-            value=state.get("body", ""),
-            height=180,
-            disabled=True,
-            key="email_preview",
-        )
+        st.code(state.get("body", ""), language=None)
         if state.get("review_feedback"):
             st.caption(f"Review: {state['review_feedback']}")
 
