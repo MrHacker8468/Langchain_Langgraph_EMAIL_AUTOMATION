@@ -1,7 +1,13 @@
-﻿from dotenv import load_dotenv
+import logging
+
+from dotenv import load_dotenv
 
 from email_sender import is_valid_email_address
-from workflow import MODEL_NAME, build_workflow
+from workflow import MODEL_NAME, build_workflow, send_approved_email
+
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 
 def main() -> None:
@@ -18,18 +24,31 @@ def main() -> None:
         result = build_workflow().invoke(
             {"task": task, "recipient": recipient, "steps": {}}
         )
-    except Exception as error:
-        print(f"\nStatus: FAILED\nDetails: {error}")
-        raise SystemExit(1) from error
+    except Exception:
+        logger.exception("Email drafting or review workflow failed")
+        raise SystemExit(
+            "The draft could not be prepared. Check your Gemini configuration "
+            "and application logs, then try again."
+        ) from None
 
     print(f"\nModel: {MODEL_NAME}")
     print(f"To: {recipient}")
     print(f"Subject: {result.get('subject', '(no draft)')}")
     print(f"\nReview: {result.get('review_feedback', '(no review)')}")
+    print(f"\nMessage:\n{result.get('body', '')}")
+
+    if result.get("status") != "AWAITING_CONFIRMATION":
+        print("\nStatus: NEEDS_REVIEW — email was not sent")
+        return
+
+    confirmation = input("\nType SEND to send this email: ").strip()
+    if confirmation != "SEND":
+        print("\nStatus: CANCELLED — email was not sent")
+        return
+
+    result = send_approved_email(result)
     if result.get("status") == "SENT":
         print("\nStatus: SENT")
-    elif result.get("status") == "NEEDS_REVIEW":
-        print("\nStatus: NEEDS_REVIEW — email was not sent")
     else:
         print(f"\nStatus: FAILED — {result.get('send_error', 'email was not sent')}")
 
