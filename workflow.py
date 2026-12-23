@@ -1,4 +1,5 @@
-﻿import os
+import logging
+import os
 import smtplib
 from typing import Any, TypedDict
 
@@ -11,6 +12,7 @@ from pydantic import BaseModel, Field
 from email_sender import send_email
 
 
+logger = logging.getLogger(__name__)
 MODEL_NAME = "gemini-3.6-flash"
 
 
@@ -65,8 +67,13 @@ def _step_update(state: EmailWorkflowState, step_name: str, value: str = "comple
     return {"steps": steps}
 
 
+def review_status(approved: bool) -> str:
+    """Return the next user-facing status after the model review."""
+    return "AWAITING_CONFIRMATION" if approved else "NEEDS_REVIEW"
+
+
 def build_workflow():
-    """Build the email workflow graph using Gemini 3.6 Flash."""
+    """Build the planning, drafting, and review workflow without sending email."""
     load_dotenv()
     if not os.getenv("GEMINI_API_KEY"):
         raise ValueError("GEMINI_API_KEY is missing. Add it to your .env file.")
@@ -91,9 +98,9 @@ def build_workflow():
         [
             (
                 "system",
-                "Write a polished, ready-to-send email that follows the request and "
-                "plan. Do not include markdown fences. Do not invent names, dates, "
-                "or other facts that the user did not provide.",
+                "Write a polished email that follows the request and plan. Do not "
+                "include markdown fences. Do not invent names, dates, or other facts "
+                "that the user did not provide.",
             ),
             (
                 "human",
@@ -108,7 +115,8 @@ def build_workflow():
                 "system",
                 "Check whether this email follows the user's request, is suitable "
                 "for the recipient, and contains no unsupported factual claims. "
-                "Approve only when it is ready to send. Give one short reason.",
+                "Approve only when it is ready for the user to inspect. Give one "
+                "short reason.",
             ),
             (
                 "human",
@@ -156,62 +164,59 @@ def build_workflow():
             **_step_update(state, "review"),
         }
 
-    def send_email_node(state: EmailWorkflowState) -> dict:
-        try:
-            send_email(
-                state["recipient"],
-                state["subject"],
-                state["body"],
-            )
-            return {
-                "email_sent": True,
-                **_step_update(state, "send"),
-            }
-        except smtplib.SMTPAuthenticationError:
-            error = "Gmail sign-in failed. Check SMTP_SENDER_EMAIL and SMTP_APP_PASSWORD."
-        except smtplib.SMTPRecipientsRefused:
-            error = "Gmail rejected the recipient address. Check the email address."
-        except (smtplib.SMTPException, OSError) as exception:
-            error = f"Email delivery failed: {exception}"
-        except ValueError as exception:
-            error = str(exception)
-        return {
-            "email_sent": False,
-            "send_error": error,
-            **_step_update(state, "send", "failed"),
-        }
-
-    def skip_send(state: EmailWorkflowState) -> dict:
-        return {
-            "email_sent": False,
-            **_step_update(state, "send", "skipped"),
-        }
-
     def set_final_status(state: EmailWorkflowState) -> dict:
-        if state.get("email_sent"):
-            status = "SENT"
-        elif state.get("send_error"):
-            status = "FAILED"
-        else:
-            status = "NEEDS_REVIEW"
+        status = review_status(bool(state.get("review_approved")))
         return {"status": status, **_step_update(state, "status")}
 
     graph = StateGraph(EmailWorkflowState)
     graph.add_node("plan", plan_email)
     graph.add_node("draft", draft_email)
     graph.add_node("review", review_email)
-    graph.add_node("send", send_email_node)
-    graph.add_node("skip_send", skip_send)
     graph.add_node("status", set_final_status)
     graph.add_edge(START, "plan")
     graph.add_edge("plan", "draft")
     graph.add_edge("draft", "review")
-    graph.add_conditional_edges(
-        "review",
-        lambda state: "send" if state["review_approved"] else "skip_send",
-        {"send": "send", "skip_send": "skip_send"},
-    )
-    graph.add_edge("send", "status")
-    graph.add_edge("skip_send", "status")
+    graph.add_edge("review", "status")
     graph.add_edge("status", END)
     return graph.compile()
+
+
+def send_approved_email(state: EmailWorkflowState) -> EmailWorkflowState:
+    """Send only a previously reviewed and approved draft after user confirmation."""
+    if not state.get("review_approved"):
+        return {
+            **state,
+            "email_sent": False,
+            "status": "NEEDS_REVIEW",
+            "send_error": "The draft did not pass review, so it was not sent.",
+        }
+
+    try:
+        send_email(state["recipient"], state["subject"], state["body"])
+    except smtplib.SMTPAuthenticationError:
+        message = "Gmail sign-in failed. Check the sender email and app password."
+        logger.exception("Gmail SMTP authentication failed")
+        return {**state, "email_sent": False, "status": "FAILED", "send_error": message}
+    except smtplib.SMTPRecipientsRefused:
+        message = "Gmail rejected the recipient address. Check the email address."
+        logger.exception("Gmail rejected the recipient")
+        return {**state, "email_sent": False, "status": "FAILED", "send_error": message}
+    except ValueError as error:
+        logger.exception("Email settings or message validation failed")
+        return {**state, "email_sent": False, "status": "FAILED", "send_error": str(error)}
+    except (smtplib.SMTPException, OSError):
+        logger.exception("Email delivery failed")
+        message = "Email delivery failed. Check your connection and SMTP settings, then try again."
+        return {**state, "email_sent": False, "status": "FAILED", "send_error": message}
+    except Exception:
+        logger.exception("Unexpected error while sending email")
+        message = "Email delivery failed unexpectedly. Check the application logs for details."
+        return {**state, "email_sent": False, "status": "FAILED", "send_error": message}
+
+    return {
+        **state,
+        "email_sent": True,
+        "status": "SENT",
+        "send_error": "",
+        "steps": {**state.get("steps", {}), "send": "complete"},
+    }

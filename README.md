@@ -1,16 +1,17 @@
-﻿# Gemini email workflow
+# Gemini email workflow
 
-A small email workflow built with LangGraph, LangChain, Gemini 3.6 Flash, and Streamlit. Enter the recipient and describe the email. Gemini plans, drafts, and reviews the message. Gmail SMTP sends it only if the review approves the draft; the page then shows a success message and toast.
+A small email workflow built with LangGraph, LangChain, Gemini Flash, and Streamlit. Enter the recipient and describe the email. Gemini plans, drafts, and reviews the message. You can inspect the recipient, subject, and body before explicitly confirming the send through Gmail SMTP.
 
 ## Workflow nodes
 
 1. **Plan** — organize the requested email and tone.
 2. **Draft email** — create a subject and plain-text body.
 3. **Review** — check the draft against the request and recipient.
-4. **Send email** — send only an approved draft through Gmail SMTP.
-5. **Final status** — report `SENT`, `NEEDS_REVIEW`, or `FAILED`.
+4. **Confirm** — let the user inspect and approve the exact message.
+5. **Send email** — send only after user confirmation and a passing review.
+6. **Final status** — report `SENT`, `AWAITING_CONFIRMATION`, `NEEDS_REVIEW`, or `FAILED`.
 
-The webpage highlights the active node while it runs and marks completed, skipped, or failed nodes. A reviewer rejection skips sending.
+A rejected draft cannot be sent. The terminal workflow also requires typing `SEND` before sending.
 
 ## Configure credentials
 
@@ -30,7 +31,7 @@ python -m pip install -r requirements.txt
 streamlit run app.py
 ```
 
-Enter the recipient and email request, then choose **Draft, review and send email**. A success toast appears only after Gmail confirms the message was sent.
+Review the displayed recipient and message, tick the confirmation checkbox, and choose **Send this email** to send it.
 
 ## Run in the terminal
 
@@ -38,3 +39,12 @@ Enter the recipient and email request, then choose **Draft, review and send emai
 python main.py
 ```
 
+Type `SEND` after reviewing the displayed draft to send it.
+
+## Run tests
+
+The standard-library test suite mocks SMTP and never sends real email:
+
+```powershell
+python -m unittest discover -s tests -v
+```
